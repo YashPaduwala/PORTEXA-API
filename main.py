@@ -15,7 +15,7 @@ from typing import Annotated
 from urllib.parse import quote
 from uuid import UUID, uuid4
 
-import mysql.connector
+import psycopg
 from fastapi import Depends, FastAPI, Header, HTTPException, Query, Response, status
 from fastapi.middleware.cors import CORSMiddleware
 from pydantic import BaseModel, ConfigDict, EmailStr, Field, field_validator
@@ -99,16 +99,16 @@ def initialize_storage() -> None:
             id CHAR(36) PRIMARY KEY, name VARCHAR(120) NOT NULL,
             email VARCHAR(254) NOT NULL UNIQUE, password_hash VARCHAR(255) NOT NULL,
             created_at TIMESTAMP NOT NULL DEFAULT CURRENT_TIMESTAMP
-        ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4""")
+        )""")
         cursor.execute("""CREATE TABLE IF NOT EXISTS portexa_portfolios (
             id CHAR(36) PRIMARY KEY, owner_id CHAR(36) NOT NULL,
             title VARCHAR(180) NOT NULL, theme VARCHAR(80) NOT NULL,
             content JSON NOT NULL, is_public BOOLEAN NOT NULL DEFAULT TRUE,
             created_at TIMESTAMP NOT NULL DEFAULT CURRENT_TIMESTAMP,
-            updated_at TIMESTAMP NOT NULL DEFAULT CURRENT_TIMESTAMP ON UPDATE CURRENT_TIMESTAMP,
-            CONSTRAINT fk_portexa_portfolio_owner FOREIGN KEY (owner_id) REFERENCES portexa_users(id) ON DELETE CASCADE,
-            INDEX idx_portexa_portfolios_owner_updated (owner_id, updated_at)
-        ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4""")
+            updated_at TIMESTAMP NOT NULL DEFAULT CURRENT_TIMESTAMP,
+            CONSTRAINT fk_portexa_portfolio_owner FOREIGN KEY (owner_id) REFERENCES portexa_users(id) ON DELETE CASCADE
+        )""")
+        cursor.execute("CREATE INDEX IF NOT EXISTS idx_portexa_portfolios_owner_updated ON portexa_portfolios (owner_id, updated_at)")
         connection.commit()
         cursor.close()
     finally:
@@ -173,7 +173,7 @@ def current_user(authorization: Annotated[str | None, Header()] = None) -> dict:
         raise HTTPException(status_code=401, detail="Invalid or expired access token")
     connection = get_connection()
     try:
-        cursor = connection.cursor(dictionary=True)
+        cursor = connection.cursor()
         cursor.execute("SELECT id, name, email FROM portexa_users WHERE id = %s", (user_id,))
         user = cursor.fetchone()
         cursor.close()
@@ -198,7 +198,7 @@ def serialize_portfolio(row: dict) -> dict:
 def portfolio_for_owner(portfolio_id: UUID, owner_id: str, public_only: bool = False) -> dict:
     connection = get_connection()
     try:
-        cursor = connection.cursor(dictionary=True)
+        cursor = connection.cursor()
         condition = "id = %s AND is_public = TRUE" if public_only else "id = %s AND owner_id = %s"
         values = (str(portfolio_id),) if public_only else (str(portfolio_id), owner_id)
         cursor.execute(f"SELECT * FROM portexa_portfolios WHERE {condition}", values)
@@ -236,7 +236,7 @@ def signup(data: SignupRequest):
                        (user_id, data.name, data.email.lower(), password_hash(data.password)))
         connection.commit()
         cursor.close()
-    except mysql.connector.IntegrityError:
+    except psycopg.errors.UniqueViolation:
         raise HTTPException(status_code=409, detail="An account with this email already exists")
     finally:
         connection.close()
@@ -247,7 +247,7 @@ def signup(data: SignupRequest):
 def login(data: Credentials):
     connection = get_connection()
     try:
-        cursor = connection.cursor(dictionary=True)
+        cursor = connection.cursor()
         cursor.execute("SELECT id, name, email, password_hash FROM portexa_users WHERE email = %s", (data.email.lower(),))
         user = cursor.fetchone()
         cursor.close()
@@ -267,7 +267,7 @@ def me(user: dict = Depends(current_user)):
 def list_portfolios(user: dict = Depends(current_user), limit: int = Query(50, ge=1, le=100), offset: int = Query(0, ge=0)):
     connection = get_connection()
     try:
-        cursor = connection.cursor(dictionary=True)
+        cursor = connection.cursor()
         cursor.execute("SELECT * FROM portexa_portfolios WHERE owner_id = %s ORDER BY updated_at DESC LIMIT %s OFFSET %s", (user["id"], limit, offset))
         rows = cursor.fetchall()
         cursor.close()
@@ -305,7 +305,7 @@ def update_portfolio(portfolio_id: UUID, data: PortfolioInput, user: dict = Depe
     connection = get_connection()
     try:
         cursor = connection.cursor()
-        cursor.execute("UPDATE portexa_portfolios SET title = %s, theme = %s, content = %s WHERE id = %s AND owner_id = %s",
+        cursor.execute("UPDATE portexa_portfolios SET title = %s, theme = %s, content = %s, updated_at = CURRENT_TIMESTAMP WHERE id = %s AND owner_id = %s",
                        (f"{data.full_name} — {data.role}"[:180], data.theme, json.dumps(content), str(portfolio_id), user["id"]))
         connection.commit()
         cursor.close()
@@ -368,7 +368,7 @@ def render_mono_orbit_html(data: dict, esc) -> str:
     contact = f'<a class="email" href="mailto:{esc(data.get("email"))}">{esc(data.get("email"))} ↗</a>' if data.get("email") else ""
     return f'''<!doctype html><html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><meta name="description" content="{esc(data.get('bio'))}"><title>{esc(data.get('full_name'))} — Portfolio</title><link rel="preconnect" href="https://fonts.googleapis.com"><link rel="preconnect" href="https://fonts.gstatic.com" crossorigin><link href="https://fonts.googleapis.com/css2?family=DM+Mono:wght@400;500&family=Inter:wght@400;600;700;800&display=swap" rel="stylesheet"><style>
 *{{box-sizing:border-box}}html{{scroll-behavior:smooth}}body{{margin:0;background:#f5f5f2;color:#111;font:16px/1.7 Inter,Arial,sans-serif;overflow-x:hidden}}a{{color:inherit}}.nav{{height:72px;padding:0 6vw;display:flex;align-items:center;justify-content:space-between;border-bottom:1px solid #ddd;position:sticky;top:0;background:#f5f5f2e8;backdrop-filter:blur(18px);z-index:10}}.brand{{font-size:23px;font-weight:800;letter-spacing:-1.5px;text-decoration:none}}.brand span,.soft{{color:#888}}nav{{display:flex;gap:24px}}nav a,.mono,.eyebrow,.meta,.tags,footer{{font:10px 'DM Mono',monospace;text-transform:uppercase;letter-spacing:.1em;text-decoration:none}}main{{width:min(1240px,100%);margin:auto}}.hero{{min-height:calc(100vh - 72px);padding:8vh 7vw;display:grid;grid-template-columns:1fr 1fr;align-items:center;gap:5vw}}.eyebrow{{color:#777}}h1{{font-size:clamp(55px,7vw,100px);line-height:.9;letter-spacing:-.075em;margin:22px 0}}.role{{font-size:clamp(18px,2vw,25px);color:#777}}.bio{{max-width:590px;color:#666;line-height:1.85}}.actions{{display:flex;gap:10px;margin-top:28px;flex-wrap:wrap}}.pill{{padding:13px 18px;border-radius:99px;text-decoration:none;font:10px 'DM Mono',monospace;text-transform:uppercase}}.dark{{background:#111;color:#fff}}.light{{border:1px solid #ccc}}.meta{{margin-top:28px;color:#999}}.visual{{height:590px;display:grid;place-items:center;position:relative;perspective:1000px}}.profile{{width:min(350px,78vw);height:460px;background:#101010;color:#fff;border-radius:24px;padding:16px;box-shadow:0 35px 90px #0003;transform-style:preserve-3d;transition:transform .15s ease;position:relative;z-index:1}}.top,.bottom{{display:flex;justify-content:space-between;padding:10px;font:9px 'DM Mono',monospace;letter-spacing:.1em}}.portrait{{height:325px;border-radius:16px;background:radial-gradient(circle at 70% 28%,#777,#343434 35%,#171717 70%);display:grid;place-items:center;font-size:105px;font-weight:800;letter-spacing:-.1em;color:#e5e5e5}}.bottom strong{{font:800 16px Inter}}.bottom small{{display:block;color:#777;font:9px 'DM Mono',monospace}}.rings{{position:absolute;border:1px solid #ccc;border-radius:50%;pointer-events:none}}.ring-one{{width:560px;height:250px;transform:rotateX(66deg) rotateZ(-15deg)}}.ring-two{{width:420px;height:200px;transform:rotateX(68deg) rotateZ(35deg)}}.chip{{position:absolute;background:white;border:1px solid #ddd;box-shadow:0 15px 35px #0001;border-radius:99px;padding:11px 14px;font:9px 'DM Mono',monospace}}.chip-one{{left:0;top:20%}}.chip-two{{right:0;bottom:18%}}.ticker{{width:max-content;min-width:100%;white-space:nowrap;border-block:1px solid #ddd;padding:15px 0;font:10px 'DM Mono',monospace;animation:move 25s linear infinite}}@keyframes move{{to{{transform:translateX(-28%)}}}}.section{{padding:115px 7vw;border-bottom:1px solid #ddd}}.split{{display:grid;grid-template-columns:.3fr 1fr;gap:7vw}}.label{{font:10px 'DM Mono',monospace;color:#999;letter-spacing:.15em}}h2{{font-size:clamp(40px,5vw,72px);line-height:.98;letter-spacing:-.06em;margin:0 0 30px}}h2 span{{color:#888}}.section p{{max-width:760px;color:#666;line-height:1.85}}.facts{{display:flex;gap:45px;margin-top:40px}}.facts b{{font-size:22px}}.facts small{{display:block;color:#999;font:9px 'DM Mono',monospace}}.skills{{display:grid;grid-template-columns:repeat(3,1fr);border-top:1px solid #ccc;border-left:1px solid #ccc}}.skills article{{padding:25px;border-right:1px solid #ccc;border-bottom:1px solid #ccc;min-height:125px}}.skills small{{color:#aaa;font:9px 'DM Mono',monospace}}.skills h3{{margin:24px 0 0;font-size:20px}}.dark-section,.contact{{background:#111;color:white}}.dark-section .label,.dark-section p{{color:#888}}.projects{{border-top:1px solid #333}}.project{{display:grid;grid-template-columns:55px 1fr auto;gap:20px;align-items:center;padding:28px 0;border-bottom:1px solid #333}}.project>small{{color:#666;font:10px 'DM Mono',monospace}}.project h3{{font-size:25px;letter-spacing:-.04em;margin:0}}.project p{{margin:8px 0}}.tags{{display:flex;gap:14px;flex-wrap:wrap;color:#777}}.project>a{{color:#fff;font:10px 'DM Mono',monospace;text-decoration:none}}.timeline{{border-top:1px solid #ccc}}.timeline li{{padding:20px 0;border-bottom:1px solid #ccc;color:#555}}.contact{{min-height:70vh;text-align:center;padding:100px 7vw;display:flex;flex-direction:column;align-items:center;justify-content:center;position:relative;overflow:hidden}}.contact:before{{content:'';position:absolute;width:45vw;height:45vw;border:1px solid #333;border-radius:50%;animation:float 8s ease-in-out infinite}}@keyframes float{{50%{{transform:translateY(-20px) rotate(10deg)}}}}.contact h2{{font-size:clamp(55px,9vw,115px);position:relative}}.email{{font-size:clamp(16px,2vw,24px);text-decoration:none;border-bottom:1px solid #555;padding-bottom:8px}}.socials{{display:flex;gap:10px;flex-wrap:wrap;justify-content:center;margin-top:40px}}.socials a{{color:#aaa;border:1px solid #333;border-radius:99px;padding:9px 13px;text-decoration:none;font:9px 'DM Mono',monospace}}footer{{background:#111;color:#777;border-top:1px solid #222;padding:20px 7vw;display:flex;justify-content:space-between}}.reveal{{opacity:0;transform:translateY(20px);transition:.7s}}.reveal.visible{{opacity:1;transform:none}}@media(max-width:850px){{nav{{display:none}}.hero{{grid-template-columns:1fr}}.visual{{height:520px}}.split{{grid-template-columns:1fr}}.skills{{grid-template-columns:repeat(2,1fr)}}.project{{grid-template-columns:40px 1fr}}.project>a{{grid-column:2}}.section{{padding:85px 5vw}}.hero{{padding:65px 5vw}}}}@media(max-width:520px){{.nav{{padding:0 5vw}}.hero h1{{font-size:58px}}.visual{{height:470px}}.profile{{height:390px;width:270px}}.portrait{{height:260px}}.chip{{font-size:8px}}.facts{{flex-direction:column;gap:20px}}.skills{{grid-template-columns:1fr}}footer{{flex-direction:column;gap:10px}}}}@media(prefers-reduced-motion:reduce){{*,*:before,*:after{{scroll-behavior:auto!important;animation-duration:.01ms!important;transition-duration:.01ms!important}}}}
-</style></head><body><header class="nav"><a class="brand" href="#top">{esc(data.get('full_name'))}<span>.</span></a><nav><a href="#about">About</a><a href="#skills">Skills</a><a href="#projects">Projects</a><a href="#journey">Journey</a><a href="#contact">Contact</a></nav><a class="mono" href="#contact">Let's talk ↗</a></header><main id="top"><section class="hero"><div><p class="eyebrow">● PORTFOLIO / {esc(data.get('role'))}</p><h1>{esc(data.get('full_name'))}</h1><div class="role">{esc(data.get('role'))}{' · '+esc(data.get('location')) if data.get('location') else ''}</div><p class="bio">{esc(data.get('bio'))}</p><div class="actions"><a class="pill dark" href="#projects">Explore work ↓</a>{f'<a class="pill light" href="mailto:{esc(data.get("email"))}">Contact ↗</a>' if data.get('email') else ''}</div><p class="meta">{esc(data.get('location'))}　•　Open to opportunities</p></div><div class="visual"><div class="rings ring-one"></div><div class="rings ring-two"></div><article class="profile" id="tilt"><div class="top"><span>PROFILE_01</span><span>PORTEXA</span></div><div class="portrait">{esc(initials)}</div><div class="bottom"><strong>{esc(data.get('full_name'))}<small>{esc(data.get('role'))}</small></strong><code>01<br>10<br>01</code></div></article><span class="chip chip-one">&lt;/&gt; {esc(' · '.join(skills[:3]))}</span><span class="chip chip-two">✦ {esc(data.get('location') or 'Available for work')}</span></div></section>{f'<div class="ticker">{ticker}　✦　{ticker}</div>' if ticker else ''}{f'<section class="section split" id="about"><div class="label">01 / ABOUT</div><div class="reveal"><h2>Curious by default.<br><span>Builder by choice.</span></h2><p>{esc(data.get("bio"))}</p></div></section>' if data.get('bio') else ''}{f'<section class="section" id="skills"><div class="label">02 / SKILLS</div><div class="reveal"><h2>Tools I use to<br><span>make ideas real.</span></h2><div class="skills">{"".join(f"<article><small>{i:02d}</small><h3>{esc(skill)}</h3></article>" for i,skill in enumerate(skills,1))}</div></div></section>' if skills else ''}{f'<section class="section dark-section" id="projects"><div class="label">03 / SELECTED WORK</div><div class="reveal"><h2>A few things<br><span>I've built.</span></h2><div class="projects">{projects}</div></div></section>' if projects else ''}{f'<section class="section split" id="journey"><div class="label">04 / EXPERIENCE & EDUCATION</div><div class="timeline"><h2>My journey.</h2><ul>{experience}{education}</ul></div></section>' if experience or education else ''}<section class="contact" id="contact"><p class="eyebrow">LET'S CONNECT</p><h2>Have an idea?<br><span>Let's build it.</span></h2>{contact}<div class="socials">{links}</div></section></main><footer><span>© {esc(data.get('full_name'))}</span><span>Designed with curiosity.</span><a href="#top">Back to top ↑</a></footer><script>const card=document.getElementById('tilt');if(card){{card.addEventListener('pointermove',e=>{{const r=card.getBoundingClientRect(),x=(e.clientX-r.left)/r.width-.5,y=(e.clientY-r.top)/r.height-.5;card.style.transform=`rotateX(${{-y*8}}deg) rotateY(${{x*10}}deg) translateZ(8px)`}});card.addEventListener('pointerleave',()=>card.style.transform='rotateX(0) rotateY(0)')}}const io=new IntersectionObserver(es=>es.forEach(e=>{{if(e.isIntersecting){{e.target.classList.add('visible');io.unobserve(e.target)}}}}),{{threshold:.12}});document.querySelectorAll('.reveal').forEach(x=>io.observe(x));</script></body></html>'''
+</style></head><body><header class="nav"><a class="brand" href="#top">{esc(data.get('full_name'))}<span>.</span></a><nav><a href="#about">About</a><a href="#skills">Skills</a><a href="#projects">Projects</a><a href="#journey">Journey</a><a href="#contact">Contact</a></nav><a class="mono" href="#contact">Let's talk ↗</a></header><main id="top"><section class="hero"><div><p class="eyebrow">● PORTFOLIO / {esc(data.get('role'))}</p><h1>{esc(data.get('full_name'))}</h1><div class="role">{esc(data.get('role'))}{' · '+esc(data.get('location')) if data.get('location') else ''}</div><p class="bio">{esc(data.get('bio'))}</p><div class="actions"><a class="pill dark" href="#projects">Explore work ↓</a>{f'<a class="pill light" href="mailto:{esc(data.get("email"))}">Contact ↗</a>' if data.get('email') else ''}</div><p class="meta">{esc(data.get('location'))}　•　Open to opportunities</p></div><div class="visual"><div class="rings ring-one"></div><div class="rings ring-two"></div><article class="profile" id="tilt"><div class="top"><span>PROFILE_01</span><span>PORTEXA</span></div><div class="portrait">{esc(initials)}</div><div class="bottom"><strong>{esc(data.get('full_name'))}<small>{esc(data.get('role'))}</small></strong><code>01<br>10<br>01</code></div></article><span class="chip chip-one">&lt;/&gt; {esc(' · '.join(skills[:3]))}</span><span class="chip chip-two">✦ {esc(data.get('location') or 'Available for work')}</span></div></section>{f'<div class="ticker">{ticker}　✦　{ticker}</div>' if ticker else ''}{f'<section class="section split" id="about"><div class="label">01 / ABOUT</div><div class="reveal"><h2>Curious by default.<br><span>Builder by choice.</span></h2><p>{esc(data.get("bio"))}</p></div></section>' if data.get('bio') else ''}{f'<section class="section" id="skills"><div class="label">02 / SKILLS</div><div class="reveal"><h2>Tools I use to<br><span>make ideas real.</span></h2><div class="skills">{"".join(f"<article><small>{i:02d}</small><h3>{esc(skill)}</h3></article>" for i,skill in enumerate(skills,1))}</div></div></section>' if skills else ''}{f'<section class="section dark-section" id="projects"><div class="label">03 / SELECTED WORK</div><div class="reveal"><h2>A few things<br><span>I have built.</span></h2><div class="projects">{projects}</div></div></section>' if projects else ''}{f'<section class="section split" id="journey"><div class="label">04 / EXPERIENCE & EDUCATION</div><div class="timeline"><h2>My journey.</h2><ul>{experience}{education}</ul></div></section>' if experience or education else ''}<section class="contact" id="contact"><p class="eyebrow">LET'S CONNECT</p><h2>Have an idea?<br><span>Let's build it.</span></h2>{contact}<div class="socials">{links}</div></section></main><footer><span>© {esc(data.get('full_name'))}</span><span>Designed with curiosity.</span><a href="#top">Back to top ↑</a></footer><script>const card=document.getElementById('tilt');if(card){{card.addEventListener('pointermove',e=>{{const r=card.getBoundingClientRect(),x=(e.clientX-r.left)/r.width-.5,y=(e.clientY-r.top)/r.height-.5;card.style.transform=`rotateX(${{-y*8}}deg) rotateY(${{x*10}}deg) translateZ(8px)`}});card.addEventListener('pointerleave',()=>card.style.transform='rotateX(0) rotateY(0)')}}const io=new IntersectionObserver(es=>es.forEach(e=>{{if(e.isIntersecting){{e.target.classList.add('visible');io.unobserve(e.target)}}}}),{{threshold:.12}});document.querySelectorAll('.reveal').forEach(x=>io.observe(x));</script></body></html>'''
 
 
 @app.get("/api/public/portfolios/{portfolio_id}", tags=["Public portfolios"])

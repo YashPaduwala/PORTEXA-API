@@ -1,22 +1,29 @@
 # PORTEXA Portfolio API
 
-FastAPI service for account access and portfolio creation, management, preview, and download. Available themes are **3D Minimal** (`3d-minimal`) and **Mono Orbit** (`mono-orbit`); portfolio content stays theme-independent.
+FastAPI service for account access and portfolio creation, management, preview, and download. Available themes are **3D Minimal** and **Mono Orbit**.
 
 ## Run locally
 
-1. Create and activate a Python virtual environment.
-2. Install dependencies with `pip install -r requirements.txt`.
-3. Configure `.env` with `DB_HOST`, `DB_USER`, `DB_PASSWORD`, `DB_NAME`, and a long random `TOKEN_SECRET`. The MySQL database in `DB_NAME` must already exist. Set `CORS_ORIGINS` to the exact frontend origins used in development/deployment.
-4. Start the service with `uvicorn main:app --reload --host 127.0.0.1 --port 8000`.
-5. Open `/docs` for the interactive API reference and `/health` for the process health check.
+Use Python 3.12. Install dependencies with `pip install -r requirements.txt`.
 
-The service connects to the existing `portfolio_ai` database using its `DB_NAME` setting. On startup it creates only `portexa_users` and `portexa_portfolios`; your existing `users`, `portfolios`, `projects`, `skills`, `education`, `experience`, `certificates`, and `achievements` tables are left untouched. Portfolio records are stored in the PORTEXA-namespaced table so its JSON document format does not conflict with your existing relational `portfolios` table. Passwords are stored as salted PBKDF2 hashes.
+Set `DATABASE_URL` to a PostgreSQL connection URL, `TOKEN_SECRET` to a stable random value, and `CORS_ORIGINS` to your frontend origins as a comma-separated list. These can be placed in a local `.env` file.
 
-## Portfolio workflow
+Start with `uvicorn main:app --reload --host 127.0.0.1 --port 8000`. Visit `/docs` or `/health`. The app creates its own tables on startup.
+
+## Free deployment
+
+1. Create a free PostgreSQL service on Aiven and copy its connection URL.
+2. Push this repository to GitHub.
+3. In Render, create a Web Service from the repository. Select the Free instance, or use the included `render.yaml` as a Blueprint.
+4. Set the build command to `pip install -r requirements.txt` and start command to `uvicorn main:app --host 0.0.0.0 --port $PORT`.
+5. Set `DATABASE_URL`, `TOKEN_SECRET`, and `CORS_ORIGINS` in Render's environment settings. Select Python 3.12.
+6. Deploy and open `/health` on the Render URL. Point the frontend at that URL.
+
+Render's free web services sleep after inactivity and have usage limits. The database is hosted separately so records survive backend restarts. This setup starts with fresh PostgreSQL tables and does not migrate Railway data.
+
+## API
 
 - `POST /api/auth/signup` and `POST /api/auth/login` return a Bearer access token.
-- Authenticated clients can create, list, retrieve, update, and delete portfolios under `/api/portfolios`.
-- `GET /api/themes` lists the available theme.
-- Public portfolios can be viewed as data at `/api/public/portfolios/{id}` and downloaded as a standalone HTML website at `/api/public/portfolios/{id}/download`.
-
-Send `Authorization: Bearer <access_token>` for account and portfolio management. Access tokens expire after seven days. Set `TOKEN_SECRET` to a stable secret so issued tokens remain valid across restarts.
+- Authenticated clients manage portfolios under `/api/portfolios`.
+- `GET /api/themes` lists themes.
+- Public portfolios are available under `/api/public/portfolios/{id}), with HTML download at `/api/public/portfolios/{id}/download`.
